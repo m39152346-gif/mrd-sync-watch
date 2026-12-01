@@ -2,7 +2,20 @@ import { Reactions } from "@/components/Reactions";
 import { useI18n, LanguageToggle } from "@/lib/i18n";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Check, Copy, Film, Link2, Loader2, MessageSquare, Share2, Users } from "lucide-react";
+import {
+  Check,
+  Copy,
+  Film,
+  Link2,
+  Loader2,
+  MessageSquare,
+  Share2,
+  Users,
+  Shield,
+  UserX,
+  Wifi,
+  WifiOff,
+} from "lucide-react";
 import { copyText } from "@/lib/clipboard";
 import { toast } from "sonner";
 
@@ -12,20 +25,26 @@ import { SourcePanel } from "@/components/SourcePanel";
 import { VideoStage, type PlayerHandle } from "@/components/VideoStage";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { onlineViewers } from "@/lib/room-presence";
+import {
+  AlertDialog,
+  AlertDialogContent,
+  AlertDialogTitle,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogCancel,
+  AlertDialogAction,
+} from "@/components/ui/alert-dialog";
 import {
   createRoomClient,
   roomSnapshot,
+  hostSecret,
   type AdmissionRequest,
   type RoomClient,
   type RoomParticipant,
   type RoomSnapshot,
 } from "@/lib/room-access";
-import {
-  getStoredName,
-  initials,
-  setStoredName,
-  addRecentRoom,
-} from "@/lib/session";
+import { getStoredName, initials, setStoredName, addRecentRoom } from "@/lib/session";
 import {
   expectedPosition,
   learnClockOffset,
@@ -65,6 +84,10 @@ function RoomPage() {
   const [client, setClient] = useState<RoomClient | null>(null);
   const [snap, setSnap] = useState<RoomSnapshot | null>(null);
   const [entering, setEntering] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [kickTarget, setKickTarget] = useState<Participant | null>(null);
+  const [actionBusy, setActionBusy] = useState(false);
+  const isHost = snap?.status === "approved" && snap.is_host === true;
   const [bell, setBell] = useState(0);
   const roomId = snap?.status === "approved" ? (snap.room_id ?? null) : null;
   const memberId = snap?.member_id ?? "";
@@ -112,9 +135,28 @@ function RoomPage() {
 
   // One scoped client per room; identity lives in browser storage (read after mount).
   useEffect(() => {
-    setClient(createRoomClient());
+    let cancelled = false;
+    const scoped = createRoomClient();
     setName(getStoredName());
-    addRecentRoom(code.toUpperCase());
+    const secret = new URLSearchParams(window.location.hash.slice(1)).get("host");
+    if (secret)
+      window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    void (async () => {
+      if (secret && /^[a-f0-9]{64}$/.test(secret)) {
+        const { data, error } = await scoped.rpc("sw_claim_host", {
+          _code: code.toUpperCase(),
+          _secret: secret,
+        });
+        if (data && !error) localStorage.setItem(`syncwatch.owner.${code.toUpperCase()}`, secret);
+        else toast.error(t("hostRecoveryFailed"));
+      }
+      if (!cancelled) setClient(scoped);
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // Language changes must not recreate the room connection.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [code]);
 
   /** Reads the room through the membership-checked snapshot; only approved viewers get data. */
@@ -122,8 +164,10 @@ function RoomPage() {
     if (!client) return;
     try {
       const next = await roomSnapshot(client, code.toUpperCase());
+      setLoadFailed(false);
       setSnap(next);
       if (next.status !== "approved") return;
+      addRecentRoom(code.toUpperCase());
       setParticipants(next.participants ?? []);
       setRequests(next.requests ?? []);
       const incoming = next.state;
@@ -137,7 +181,7 @@ function RoomPage() {
         );
       }
     } catch {
-      setSnap((current) => current ?? { status: "missing" });
+      setLoadFailed(true);
     }
   }, [client, code]);
 
@@ -150,9 +194,16 @@ function RoomPage() {
     if (!client || snap?.status !== "unknown" || !name || entering) return;
     setEntering(true);
     void (async () => {
-      await client.rpc("sw_enter", { _code: code.toUpperCase(), _name: name });
-      await refresh();
-      setEntering(false);
+      try {
+        const { error } = await client.rpc("sw_enter", { _code: code.toUpperCase(), _name: name });
+        if (error) {
+          setLoadFailed(true);
+          return;
+        }
+        await refresh();
+      } finally {
+        setEntering(false);
+      }
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [client, snap?.status, name]);
@@ -203,10 +254,18 @@ function RoomPage() {
   // Presence heartbeat; leaving pauses playback only when the room becomes empty.
   useEffect(() => {
     if (!client || !roomId) return;
-    void client.rpc("sw_heartbeat", { _room: roomId, _leaving: false });
-    const heartbeat = setInterval(() => {
-      void client.rpc("sw_heartbeat", { _room: roomId, _leaving: false });
-    }, 25000);
+    const ping = async () => {
+      await client.rpc("sw_heartbeat", { _room: roomId, _leaving: false });
+      void refresh();
+    };
+    void ping();
+    const heartbeat = setInterval(() => void ping(), 15000);
+    const visible = () => {
+      if (document.visibilityState === "visible") void ping();
+    };
+    window.addEventListener("online", ping);
+    window.addEventListener("pageshow", ping);
+    document.addEventListener("visibilitychange", visible);
     const leave = () => {
       const pos = playerRef.current?.getTime() ?? stateRef.current?.position_seconds ?? 0;
       void client.rpc("sw_heartbeat", { _room: roomId, _leaving: true, _position: pos });
@@ -215,21 +274,61 @@ function RoomPage() {
     return () => {
       clearInterval(heartbeat);
       window.removeEventListener("pagehide", leave);
+      window.removeEventListener("online", ping);
+      window.removeEventListener("pageshow", ping);
+      document.removeEventListener("visibilitychange", visible);
       leave();
     };
-  }, [client, roomId]);
+  }, [client, roomId, refresh]);
 
   const review = async (participant: string, approve: boolean) => {
-    if (!client || !roomId) return;
-    setRequests((list) => list.filter((r) => r.id !== participant));
+    if (!client || !roomId || !isHost || actionBusy) return;
+    setActionBusy(true);
     const { error } = await client.rpc("sw_review", {
       _room: roomId,
       _participant: participant,
       _approve: approve,
     });
-    if (error) toast.error(t("error.sync"));
+    setActionBusy(false);
+    if (error) {
+      toast.error(t("error.sync"));
+      return;
+    }
     void refresh();
   };
+
+  const kick = async () => {
+    if (!client || !roomId || !isHost || !kickTarget) return;
+    setActionBusy(true);
+    const { error } = await client.rpc("sw_kick", { _room: roomId, _participant: kickTarget.id });
+    setActionBusy(false);
+    setKickTarget(null);
+    if (error) {
+      toast.error(t("error.sync"));
+      return;
+    }
+    toast.success(t("viewerRemoved"));
+    void refresh();
+  };
+
+  const copyHostLink = async () => {
+    if (!client || !roomId || !isHost) return;
+    const secret = hostSecret(code.toUpperCase());
+    const { error } = await client.rpc("sw_owner_link", { _room: roomId, _secret: secret });
+    if (error) {
+      toast.error(t("error.sync"));
+      return;
+    }
+    const url = `${window.location.origin}/room/${code.toUpperCase()}#host=${secret}`;
+    if (await copyText(url)) toast.success(t("hostLinkCopied"));
+    else toast.message(url, { duration: 15000 });
+  };
+
+  // Prepare browser recovery without rotating the host link on every reconnect.
+  useEffect(() => {
+    if (!isHost || !client || !roomId) return;
+    void client.rpc("sw_owner_link", { _room: roomId, _secret: hostSecret(code.toUpperCase()) });
+  }, [isHost, client, roomId, code]);
 
   /** Writes the shared state; every approved participant may control playback. */
   const publish = useCallback(
@@ -392,7 +491,10 @@ function RoomPage() {
     };
   }, [pseudoFs]);
   useEffect(() => {
-    const changed = () => setFullscreen(Boolean(document.fullscreenElement));
+    const changed = () => {
+      setFullscreen(Boolean(document.fullscreenElement));
+      if (!document.fullscreenElement) screen.orientation?.unlock?.();
+    };
     document.addEventListener("fullscreenchange", changed);
     return () => {
       document.removeEventListener("fullscreenchange", changed);
@@ -455,7 +557,19 @@ function RoomPage() {
   };
 
   const status = snap?.status;
-  if (!snap || (status === "unknown" && name) || entering) {
+  if (loadFailed && (!snap || status === "unknown")) {
+    return (
+      <main className="flex min-h-screen flex-col items-center justify-center gap-4 px-4 text-center">
+        <WifiOff className="size-8 text-muted-foreground" />
+        <p>{t("connectionLost")}</p>
+        <Button onClick={() => void refresh()}>{t("retry")}</Button>
+        <Button variant="ghost" asChild>
+          <Link to="/">{t("backToApp")}</Link>
+        </Button>
+      </main>
+    );
+  }
+  if (!client || !snap || (status === "unknown" && name) || entering) {
     return (
       <main className="flex min-h-screen items-center justify-center">
         <Loader2 className="size-6 animate-spin text-primary" />
@@ -463,7 +577,12 @@ function RoomPage() {
     );
   }
 
-  if (status === "missing" || status === "legacy" || status === "rejected" || status === "pending") {
+  if (
+    status === "missing" ||
+    status === "legacy" ||
+    status === "rejected" ||
+    status === "pending"
+  ) {
     const title =
       status === "missing"
         ? t("roomNotFound", { code: code.toUpperCase() })
@@ -534,14 +653,12 @@ function RoomPage() {
   }
 
   const sourceType = (state?.source_type ?? "none") as SourceType;
-  const active = participants.filter(
-    (participant) => Date.now() - new Date(participant.last_seen_at).getTime() < 90000,
-  );
+  const active = onlineViewers(participants);
 
   const people = (
-    <div className="rounded-xl border border-border bg-card p-3">
+    <div className="border-b border-border px-1 pb-3">
       <h2 className="mb-2 text-sm font-semibold">
-        {t("watching")} · {active.length || 1}
+        {t("watching")} · {active.length}
       </h2>
       <ul className="space-y-2">
         {active.map((participant) => (
@@ -552,7 +669,20 @@ function RoomPage() {
             >
               {initials(participant.display_name) || "?"}
             </span>
-            <span className="truncate">{participant.display_name}</span>
+            <span className="min-w-0 flex-1 truncate">{participant.display_name}</span>
+            {isHost && !participant.is_host && (
+              <Button
+                size="icon"
+                variant="ghost"
+                className="size-8 shrink-0 text-muted-foreground hover:text-destructive"
+                disabled={actionBusy}
+                onClick={() => setKickTarget(participant)}
+                aria-label={t("kickViewer", { name: participant.display_name })}
+                title={t("kickViewer", { name: participant.display_name })}
+              >
+                <UserX className="size-4" />
+              </Button>
+            )}
             {participant.is_host && (
               <span className="ms-auto shrink-0 rounded bg-accent px-1.5 py-0.5 text-[10px] text-accent-foreground">
                 {t("host")}
@@ -564,27 +694,32 @@ function RoomPage() {
     </div>
   );
   const sourcePanel = (
-    <SourcePanel roomId={roomId} memberId={memberId} client={client!} onPick={pickSource} />
+    <SourcePanel roomId={roomId} memberId={memberId} client={client} onPick={pickSource} />
   );
   const chat = (
     <ChatPanel
       roomId={roomId}
-      client={client!}
+      client={client}
       topic={topic}
       bell={bell}
       displayName={me?.display_name ?? name}
     />
   );
-  const requestCard = requests.length > 0 && (
+  const requestCard = isHost && requests.length > 0 && (
     <div className="shrink-0 space-y-2 rounded-xl border border-primary/50 bg-card p-3">
       <h2 className="text-sm font-semibold">{t("joinRequests")}</h2>
       {requests.map((r) => (
         <div key={r.id} className="flex items-center gap-2 text-sm">
           <span className="min-w-0 flex-1 truncate">{r.display_name}</span>
-          <Button size="sm" onClick={() => void review(r.id, true)}>
+          <Button size="sm" disabled={actionBusy} onClick={() => void review(r.id, true)}>
             {t("approve")}
           </Button>
-          <Button size="sm" variant="ghost" onClick={() => void review(r.id, false)}>
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={actionBusy}
+            onClick={() => void review(r.id, false)}
+          >
             {t("reject")}
           </Button>
         </div>
@@ -596,18 +731,19 @@ function RoomPage() {
 
   const tabs = [
     { id: "chat" as const, icon: MessageSquare, label: t("chat") },
-    { id: "people" as const, icon: Users, label: `${t("watching")} · ${active.length || 1}` },
+    { id: "people" as const, icon: Users, label: `${t("watching")} · ${active.length}` },
     { id: "source" as const, icon: Film, label: t("tab.source") },
   ];
 
   return (
-    <main className="bg-stage flex h-[100dvh] flex-col overflow-hidden lg:block lg:h-auto lg:min-h-screen lg:overflow-visible lg:px-6 lg:py-4">
+    <main className="bg-stage flex h-[100dvh] flex-col overflow-hidden lg:h-[100dvh] lg:px-5 lg:py-4">
       <header className="mx-auto flex w-full max-w-7xl shrink-0 items-center gap-2 px-3 py-2 lg:mb-4 lg:px-0 lg:py-0">
         <Link to="/" className="text-gradient shrink-0 text-lg font-bold lg:text-xl">
           SyncWatch
         </Link>
-        <button
-          type="button"
+        <Button
+          variant="outline"
+          size="sm"
           dir="ltr"
           onClick={copyCode}
           aria-label={t("copyCode")}
@@ -619,8 +755,13 @@ function RoomPage() {
           ) : (
             <Copy className="size-3.5 text-muted-foreground" />
           )}
-        </button>
-        <Button variant="secondary" size="sm" className="hidden sm:inline-flex" onClick={copyInvite}>
+        </Button>
+        <Button
+          variant="secondary"
+          size="sm"
+          className="hidden sm:inline-flex"
+          onClick={copyInvite}
+        >
           {copied ? <Check className="size-4" /> : <Link2 className="size-4" />} {t("copyInvite")}
         </Button>
         <Button
@@ -632,18 +773,41 @@ function RoomPage() {
         >
           <Share2 className="size-4" />
         </Button>
+        {isHost && (
+          <Button
+            size="icon"
+            variant="ghost"
+            className="size-8 shrink-0"
+            onClick={() => void copyHostLink()}
+            aria-label={t("hostRecoveryLink")}
+            title={t("hostRecoveryLink")}
+          >
+            <Shield className="size-4 text-primary" />
+          </Button>
+        )}
+        <span
+          className="hidden items-center gap-1.5 text-xs text-muted-foreground lg:inline-flex"
+          role="status"
+        >
+          {connected && !loadFailed ? (
+            <Wifi className="size-3.5 text-primary" />
+          ) : (
+            <WifiOff className="size-3.5" />
+          )}
+          {t(connected && !loadFailed ? "roomConnected" : "roomReconnecting")}
+        </span>
         <div className="ms-auto shrink-0">
           <LanguageToggle />
         </div>
       </header>
 
       <div className="mx-auto flex min-h-0 w-full max-w-7xl flex-1 flex-col lg:grid lg:grid-cols-[minmax(0,1fr)_340px] lg:gap-4">
-        <section className="shrink-0 lg:min-w-0 lg:space-y-3">
+        <section className="shrink-0 lg:min-h-0 lg:min-w-0 lg:overflow-y-auto lg:space-y-3">
           <div
             ref={stageRef}
             className={
               isFs
-                ? `fixed inset-0 z-50 flex flex-col justify-center bg-media ${hideControls ? "cursor-none" : ""}`
+                ? `watch-stage--fullscreen fixed inset-0 z-50 flex flex-col justify-center bg-media ${hideControls ? "cursor-none" : ""}`
                 : "relative space-y-2 bg-background px-0 lg:space-y-3 lg:bg-transparent"
             }
             onPointerMove={isFs ? wakeControls : undefined}
@@ -651,16 +815,16 @@ function RoomPage() {
             onKeyDown={isFs ? wakeControls : undefined}
           >
             {hideControls && (
-              <button
-                type="button"
+              <Button
+                variant="ghost"
                 aria-label={t("showControls")}
-                className="absolute inset-0 z-20 cursor-none"
+                className="absolute inset-0 z-20 h-full w-full cursor-none rounded-none hover:bg-transparent"
                 onClick={wakeControls}
               />
             )}
-            <div className={isFs ? "flex min-h-0 flex-1 items-center [&>*]:w-full" : ""}>
+            <div className={isFs ? "watch-media min-h-0 flex-1" : "watch-media"}>
               <VideoStage
-                client={client!}
+                client={client}
                 handleRef={playerRef}
                 sourceType={sourceType}
                 sourceRef={state?.source_ref ?? null}
@@ -671,18 +835,22 @@ function RoomPage() {
             <div
               className={
                 isFs
-                  ? `absolute inset-x-0 bottom-0 z-30 bg-gradient-to-t from-media via-media/80 to-transparent px-3 pb-3 pt-10 transition-opacity duration-300 ${hideControls ? "pointer-events-none opacity-0" : "opacity-100"}`
+                  ? `watch-player-controls absolute inset-x-0 bottom-0 z-30 bg-gradient-to-t from-media via-media/80 to-transparent px-3 pb-3 pt-10 transition-opacity duration-300 ${hideControls ? "pointer-events-none opacity-0" : "opacity-100"}`
                   : "px-3 lg:px-0"
               }
             >
-              <div className="mb-1 flex items-center gap-2 text-xs text-muted-foreground">
+              <div
+                className={`${isFs ? "hidden" : "mb-1 flex"} items-center gap-2 text-xs text-muted-foreground`}
+              >
                 <Link2 className="size-3.5 shrink-0" />
                 <span className="truncate">
                   {state?.source_title ?? t(`source.${sourceType}`)}
                   {state?.source_title ? ` · ${t(`source.${sourceType}`)}` : ""}
                 </span>
               </div>
-              <div className="mb-2"><Reactions client={client!} topic={topic} displayName={me?.display_name ?? name} /></div>
+              <div className={isFs ? "hidden" : "mb-2"}>
+                <Reactions client={client} topic={topic} displayName={me?.display_name ?? name} />
+              </div>
               <PlaybackControls
                 isPlaying={state?.is_playing ?? false}
                 position={position}
@@ -715,9 +883,9 @@ function RoomPage() {
         {!isDesktop && (
           <nav className="mx-3 mt-2 grid shrink-0 grid-cols-3 gap-1 rounded-xl border border-border bg-card p-1">
             {tabs.map(({ id, icon: Icon, label }) => (
-              <button
+              <Button
+                variant="ghost"
                 key={id}
-                type="button"
                 onClick={() => setMobileTab(id)}
                 aria-pressed={mobileTab === id}
                 className={`flex min-w-0 items-center justify-center gap-1.5 rounded-lg px-2 py-2 text-xs font-medium transition-colors ${
@@ -728,12 +896,12 @@ function RoomPage() {
               >
                 <Icon className="size-4 shrink-0" />
                 <span className="truncate">{label}</span>
-              </button>
+              </Button>
             ))}
           </nav>
         )}
 
-        <aside className="flex min-h-0 flex-1 flex-col gap-3 p-3 lg:h-[calc(100vh-7rem)] lg:p-0">
+        <aside className="flex min-h-0 flex-1 flex-col gap-3 p-3 lg:h-full lg:overflow-hidden lg:border-s lg:border-border lg:ps-4 lg:pe-0 lg:py-0">
           {requestCard}
           {isDesktop ? (
             <>
@@ -746,11 +914,35 @@ function RoomPage() {
                 {chat}
               </div>
               {mobileTab === "people" && <div className="overflow-y-auto">{people}</div>}
-              {mobileTab === "source" && <div className="min-h-0 overflow-y-auto">{sourcePanel}</div>}
+              {mobileTab === "source" && (
+                <div className="min-h-0 overflow-y-auto">{sourcePanel}</div>
+              )}
             </>
           )}
         </aside>
       </div>
+      <AlertDialog
+        open={Boolean(kickTarget)}
+        onOpenChange={(open) => {
+          if (!open) setKickTarget(null);
+        }}
+      >
+        <AlertDialogContent className="max-w-sm">
+          <AlertDialogTitle>
+            {t("kickViewer", { name: kickTarget?.display_name ?? "" })}
+          </AlertDialogTitle>
+          <AlertDialogDescription>{t("kickHint")}</AlertDialogDescription>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t("cancel")}</AlertDialogCancel>
+            <AlertDialogAction
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+              onClick={() => void kick()}
+            >
+              {t("removeViewer")}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </main>
   );
 }

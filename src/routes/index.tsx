@@ -1,19 +1,27 @@
 import { useI18n, LanguageToggle } from "@/lib/i18n";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
-import { Loader2, MonitorPlay, Popcorn, Users } from "lucide-react";
+import { Loader2, MonitorPlay, Popcorn, Users, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import {
+  AlertDialog,
+  AlertDialogContent,
+  AlertDialogTitle,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogCancel,
+  AlertDialogAction,
+} from "@/components/ui/alert-dialog";
 import { supabase } from "@/integrations/supabase/client";
 import { createRoomClient } from "@/lib/room-access";
 import {
-  colorForToken,
-  getSessionToken,
   getStoredName,
   setStoredName,
   getRecentRooms,
+  removeRecentRoom,
   type RecentRoom,
 } from "@/lib/session";
 
@@ -55,11 +63,35 @@ function Landing() {
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState<"create" | "join" | null>(null);
   const [recent, setRecent] = useState<RecentRoom[]>([]);
+  const [hosted, setHosted] = useState<string[]>([]);
+  const [deleteCode, setDeleteCode] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   useEffect(() => {
     setName(getStoredName());
-    setRecent(getRecentRooms());
+    const rooms = getRecentRooms();
+    setRecent(rooms);
+    if (rooms.length)
+      void createRoomClient()
+        .rpc("sw_hosted_rooms", { _codes: rooms.map((room) => room.code) })
+        .then(({ data }) => setHosted(data ?? []));
   }, []);
+
+  const deleteRoom = async () => {
+    if (!deleteCode) return;
+    setDeleting(true);
+    const { data, error } = await createRoomClient().rpc("sw_delete_room", { _code: deleteCode });
+    setDeleting(false);
+    if (error || !data) {
+      toast.error(t("deleteRoomFailed"));
+      return;
+    }
+    removeRecentRoom(deleteCode);
+    setRecent(getRecentRooms());
+    setHosted((list) => list.filter((room) => room !== deleteCode));
+    setDeleteCode(null);
+    toast.success(t("roomDeleted"));
+  };
 
   const requireName = () => {
     if (!name.trim()) {
@@ -78,7 +110,10 @@ function Landing() {
       let roomCode = makeCode();
       let roomId: string | null = null;
       for (let attempt = 0; attempt < 4 && !roomId; attempt++) {
-        const { data, error } = await client.rpc("sw_create", { _code: roomCode, _name: name.trim() });
+        const { data, error } = await client.rpc("sw_create", {
+          _code: roomCode,
+          _name: name.trim(),
+        });
         if (data) {
           const created = data as { room_id: string; code: string };
           roomId = created.room_id;
@@ -183,11 +218,28 @@ function Landing() {
             <h2 className="text-xs font-medium text-muted-foreground"> {t("recentRooms")} </h2>
             <div className="flex flex-wrap gap-2">
               {recent.map((room) => (
-                <Button key={room.code} asChild variant="secondary" size="sm">
-                  <Link dir="ltr" to="/room/$code" params={{ code: room.code }}>
-                    {room.code}
-                  </Link>
-                </Button>
+                <div
+                  key={room.code}
+                  className="inline-flex items-center gap-0.5 rounded-lg border border-border bg-secondary"
+                >
+                  <Button asChild variant="ghost" size="sm">
+                    <Link dir="ltr" to="/room/$code" params={{ code: room.code }}>
+                      {room.code}
+                    </Link>
+                  </Button>
+                  {hosted.includes(room.code) && (
+                    <Button
+                      size="icon"
+                      variant="ghost"
+                      className="size-8 text-muted-foreground hover:text-destructive"
+                      onClick={() => setDeleteCode(room.code)}
+                      aria-label={t("deleteRoomCode", { code: room.code })}
+                      title={t("deleteRoomCode", { code: room.code })}
+                    >
+                      <Trash2 className="size-3.5" />
+                    </Button>
+                  )}
+                </div>
               ))}
             </div>
           </section>
@@ -201,6 +253,30 @@ function Landing() {
           </Link>
         </p>
       </div>
+      <AlertDialog
+        open={Boolean(deleteCode)}
+        onOpenChange={(open) => {
+          if (!open && !deleting) setDeleteCode(null);
+        }}
+      >
+        <AlertDialogContent className="max-w-sm">
+          <AlertDialogTitle>{t("deleteRoomCode", { code: deleteCode ?? "" })}</AlertDialogTitle>
+          <AlertDialogDescription>{t("deleteRoomHint")}</AlertDialogDescription>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={deleting}>{t("cancel")}</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={deleting}
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+              onClick={(event) => {
+                event.preventDefault();
+                void deleteRoom();
+              }}
+            >
+              {deleting ? <Loader2 className="size-4 animate-spin" /> : t("deleteRoom")}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </main>
   );
 }

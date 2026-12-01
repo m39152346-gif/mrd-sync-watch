@@ -1,12 +1,7 @@
-# SyncWatch next version
-- [ ] Secure guest room access, approval/rejection and persistent approved re-entry.
-- [ ] Restrict chat, playback, viewers and uploads to approved room members.
-- [ ] Verify approved/unapproved/outsider flows with multiple viewers; resolve only the four selected findings.
-- [x] Complete Persian translations, language switching and right-to-left layout across all screens.
-- [x] Verify Persian guest room, chat, uploads, player controls and language persistence on mobile and desktop.
-- [x] Complete resumable uploads and persistent room library.
-- [x] Improve synchronization, late rejoin and idle-room playback.
-- [x] Complete player controls, fullscreen and recent rooms.
-- [ ] Validate Aparat extraction on a real video (blocked: Aparat unreachable from the test server; needs a real-device check).
-- [x] Mobile room redesign: video and chat side by side, fullscreen fallback, room code copy.
-- [x] Run automated rules and two-viewer desktop/mobile checks.
+# Current work
+- [ ] Connect host-only room deletion to recent rooms.
+- [ ] Use server presence and recover membership on reconnection.
+- [ ] Add private host recovery link and viewer removal with revoked re-entry.
+- [ ] Improve room layout and uncropped fullscreen playback.
+- [ ] Test host/guest permissions, recovery, deletion and fullscreen on desktop/mobile.
+- [ ] Validate Aparat on a real device (blocked: provider unreachable from test server).

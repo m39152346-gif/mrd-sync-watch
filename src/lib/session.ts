@@ -68,10 +68,21 @@ export function getRecentRooms(): RecentRoom[] {
 export function addRecentRoom(code: string) {
   try {
     const list = getRecentRooms().filter((r) => r.code !== code);
-    localStorage.setItem(RECENT_KEY, JSON.stringify([{ code, at: Date.now() }, ...list].slice(0, 5)));
+    localStorage.setItem(
+      RECENT_KEY,
+      JSON.stringify([{ code, at: Date.now() }, ...list].slice(0, 5)),
+    );
   } catch {
     /* storage unavailable */
   }
+}
+
+export function removeRecentRoom(code: string) {
+  localStorage.setItem(
+    RECENT_KEY,
+    JSON.stringify(getRecentRooms().filter((room) => room.code !== code)),
+  );
+  localStorage.removeItem(`syncwatch.owner.${code}`);
 }
 
 /** Remembers the last local playback spot per room so a rejoin resumes there. */

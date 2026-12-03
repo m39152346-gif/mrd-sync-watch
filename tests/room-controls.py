@@ -30,7 +30,7 @@ async def main():
   code=room_url.split('/')[-1]
   async def rpc(page,label,fn,args):
    req=rpc_requests[label]
-   headers=await req.all_headers()
+   headers={k:v for k,v in (await req.all_headers()).items() if not k.startswith(':')}
    res=await page.request.post(req.url.rsplit('/',1)[0]+'/'+fn,headers=headers,data=args)
    return res
   await host.get_by_label('Copy private host recovery link').click()
@@ -56,9 +56,9 @@ async def main():
   room_id=snapshot['room_id']
   third_id=next(v['id'] for v in snapshot['participants'] if v['display_name']=='Third Test')
   response=await rpc(guest,'guest','sw_review',{'_room':room_id,'_participant':third_id,'_approve':True})
-  assert response.status == 403
+  assert response.status in (401,403), response.status
   response=await rpc(guest,'guest','sw_kick',{'_room':room_id,'_participant':third_id})
-  assert response.status == 403
+  assert response.status in (401,403), response.status
   response=await rpc(guest,'guest','sw_delete_room',{'_code':code})
   assert await response.json() is False
   print('PASS: guests cannot approve, kick or delete rooms')

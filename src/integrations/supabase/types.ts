@@ -23,6 +23,7 @@ export type Database = {
           id: string
           room_id: string
         }
+        ComputedFields: never
         Insert: {
           body: string
           color?: string
@@ -62,6 +63,7 @@ export type Database = {
           session_token: string
           user_id: string | null
         }
+        ComputedFields: never
         Insert: {
           admission_status?: string
           color?: string
@@ -104,9 +106,15 @@ export type Database = {
           source_ref: string | null
           source_title: string | null
           source_type: string
+          start_at: string | null
+          subtitle_name: string | null
+          subtitle_offset: number
+          subtitle_text: string | null
+          subtitle_version: number
           updated_at: string
           updated_by: string | null
         }
+        ComputedFields: never
         Insert: {
           is_playing?: boolean
           position_seconds?: number
@@ -114,6 +122,11 @@ export type Database = {
           source_ref?: string | null
           source_title?: string | null
           source_type?: string
+          start_at?: string | null
+          subtitle_name?: string | null
+          subtitle_offset?: number
+          subtitle_text?: string | null
+          subtitle_version?: number
           updated_at?: string
           updated_by?: string | null
         }
@@ -124,6 +137,11 @@ export type Database = {
           source_ref?: string | null
           source_title?: string | null
           source_type?: string
+          start_at?: string | null
+          subtitle_name?: string | null
+          subtitle_offset?: number
+          subtitle_text?: string | null
+          subtitle_version?: number
           updated_at?: string
           updated_by?: string | null
         }
@@ -143,6 +161,7 @@ export type Database = {
           display_name: string
           id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           display_name?: string
@@ -161,6 +180,7 @@ export type Database = {
           participant_id: string
           room_id: string
         }
+        ComputedFields: never
         Insert: {
           key_hash: string
           participant_id: string
@@ -193,6 +213,7 @@ export type Database = {
           room_id: string
           topic: string
         }
+        ComputedFields: never
         Insert: {
           room_id: string
           topic?: string
@@ -216,6 +237,7 @@ export type Database = {
           room_id: string
           secret_hash: string
         }
+        ComputedFields: never
         Insert: {
           room_id: string
           secret_hash: string
@@ -241,6 +263,7 @@ export type Database = {
           host_session: string
           id: string
         }
+        ComputedFields: never
         Insert: {
           code: string
           created_at?: string
@@ -273,7 +296,7 @@ export type Database = {
       }
       sw_hosted_rooms: { Args: { _codes: string[] }; Returns: string[] }
       sw_is_host: { Args: { _room: string }; Returns: boolean }
-      sw_key_hash: { Args: never; Returns: string }
+      sw_key_hash: { Args: Record<PropertyKey, never>; Returns: string }
       sw_kick: {
         Args: { _participant: string; _room: string }
         Returns: undefined
@@ -299,6 +322,7 @@ export type Database = {
         Args: { _path: string; _write?: boolean }
         Returns: boolean
       }
+      sw_subtitle: { Args: { _room: string }; Returns: string }
     }
     Enums: {
       [_ in never]: never

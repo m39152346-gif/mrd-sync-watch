@@ -1,7 +1,16 @@
 import { Reactions } from "@/components/Reactions";
+import {
+  CountdownOverlay,
+  loadPrefs,
+  savePrefs,
+  SubtitleMenu,
+  SubtitleOverlay,
+  type SubtitlePrefs,
+} from "@/components/Subtitles";
+import { COUNTDOWN_SECONDS, parseSubtitles, shouldCountdown, type Cue } from "@/lib/subtitles";
 import { useI18n, LanguageToggle } from "@/lib/i18n";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Check,
   Copy,
@@ -50,6 +59,7 @@ import {
   learnClockOffset,
   type PlayerState,
   type SourceType,
+  serverNow,
 } from "@/lib/sources";
 
 export const Route = createFileRoute("/room/$code")({
@@ -96,7 +106,27 @@ function RoomPage() {
   const [nameDraft, setNameDraft] = useState("");
   const [participants, setParticipants] = useState<Participant[]>([]);
   const [requests, setRequests] = useState<AdmissionRequest[]>([]);
-  const [state, setState] = useState<PlayerState | null>(null);
+  const [shared, setState] = useState<PlayerState | null>(null);
+  // Shared countdown: start_at is server time; everyone starts together when it passes.
+  const [, setClockTick] = useState(0);
+  const startAtMs = shared?.start_at && !shared.is_playing ? new Date(shared.start_at).getTime() : 0;
+  const started = startAtMs > 0 && serverNow() >= startAtMs;
+  const countdown = startAtMs > 0 && !started ? Math.ceil((startAtMs - serverNow()) / 1000) : 0;
+  useEffect(() => {
+    if (!startAtMs || started) return;
+    const id = setInterval(() => setClockTick((n) => n + 1), 100);
+    return () => clearInterval(id);
+  }, [startAtMs, started]);
+  const state = useMemo<PlayerState | null>(
+    () =>
+      shared && started && shared.start_at
+        ? { ...shared, is_playing: true, updated_at: shared.start_at, updated_by: null }
+        : shared,
+    [shared, started],
+  );
+  const [cues, setCues] = useState<Cue[]>([]);
+  const [subPrefs, setSubPrefs] = useState<SubtitlePrefs>({ show: true, size: 1 });
+  useEffect(() => setSubPrefs(loadPrefs()), []);
   const [position, setPosition] = useState(0);
   const [playerReady, setPlayerReady] = useState(0);
   const [duration, setDuration] = useState(0);
@@ -352,6 +382,27 @@ function RoomPage() {
     [roomId, client, t],
   );
 
+  // Subtitle text is fetched only when its shared version changes (snapshots exclude it).
+  const subVersion = shared?.subtitle_name ? (shared.subtitle_version ?? 0) : -1;
+  useEffect(() => {
+    if (!client || !roomId || subVersion < 0) {
+      setCues([]);
+      return;
+    }
+    let live = true;
+    void client.rpc("sw_subtitle", { _room: roomId }).then(({ data, error }) => {
+      if (!live) return;
+      if (error) {
+        toast.error(t("subs.failed"));
+        return;
+      }
+      setCues(parseSubtitles(typeof data === "string" ? data : ""));
+    });
+    return () => {
+      live = false;
+    };
+  }, [client, roomId, subVersion, t]);
+
   // Reconcile the local player whenever the shared state changes, and again
   // once a freshly mounted player is ready (a late joiner's player mounts after
   // the shared state has already arrived).
@@ -418,6 +469,16 @@ function RoomPage() {
 
   const togglePlay = () => {
     const player = playerRef.current;
+    if (countdown > 0) {
+      void publish({ is_playing: false, position_seconds: shared?.position_seconds ?? 0 });
+      return;
+    }
+    const pos = player?.getTime() ?? state?.position_seconds ?? 0;
+    if (!state?.is_playing && shouldCountdown(pos)) {
+      player?.pause();
+      void publish({ is_playing: false, position_seconds: pos, start_in: COUNTDOWN_SECONDS } as never);
+      return;
+    }
     applyingRef.current = true;
     if (state?.is_playing) player?.pause();
     else player?.play();
@@ -443,7 +504,7 @@ function RoomPage() {
   };
 
   const onLocalPlayPause = (playing: boolean, pos: number) => {
-    if (applyingRef.current) return;
+    if (applyingRef.current || countdown > 0) return;
     if (state && state.is_playing === playing) return;
     void publish({ is_playing: playing, position_seconds: pos });
   };
@@ -653,6 +714,7 @@ function RoomPage() {
   }
 
   const sourceType = (state?.source_type ?? "none") as SourceType;
+  const subsAllowed = sourceType === "file" || sourceType === "upload";
   const active = onlineViewers(participants);
 
   const people = (
@@ -822,7 +884,7 @@ function RoomPage() {
                 onClick={wakeControls}
               />
             )}
-            <div className={isFs ? "watch-media min-h-0 flex-1" : "watch-media"}>
+            <div className={isFs ? "watch-media relative min-h-0 flex-1" : "watch-media relative"}>
               <VideoStage
                 client={client}
                 handleRef={playerRef}
@@ -831,6 +893,16 @@ function RoomPage() {
                 onLocalPlayPause={onLocalPlayPause}
                 onReady={() => setPlayerReady((n) => n + 1)}
               />
+              {subsAllowed && subPrefs.show && cues.length > 0 && (
+                <SubtitleOverlay
+                  cues={cues}
+                  offset={shared?.subtitle_offset ?? 0}
+                  size={subPrefs.size}
+                  playerRef={playerRef}
+                  raised={isFs && !hideControls}
+                />
+              )}
+              <CountdownOverlay value={countdown} />
             </div>
             <div
               className={
@@ -852,7 +924,31 @@ function RoomPage() {
                 <Reactions client={client} topic={topic} displayName={me?.display_name ?? name} />
               </div>
               <PlaybackControls
-                isPlaying={state?.is_playing ?? false}
+                isPlaying={(state?.is_playing ?? false) || countdown > 0}
+                extra={
+                  subsAllowed ? (
+                    <SubtitleMenu
+                      name={shared?.subtitle_name ?? null}
+                      offset={shared?.subtitle_offset ?? 0}
+                      prefs={subPrefs}
+                      onPrefs={(p) => {
+                        setSubPrefs(p);
+                        savePrefs(p);
+                      }}
+                      onUpload={(text, fileName) => {
+                        if (parseSubtitles(text).length === 0) {
+                          toast.error(t("subs.badType"));
+                          return;
+                        }
+                        void publish({ subtitle_text: text, subtitle_name: fileName } as never).then(() =>
+                          toast.success(t("subs.added")),
+                        );
+                      }}
+                      onRemove={() => void publish({ subtitle_text: null } as never)}
+                      onOffset={(v) => void publish({ subtitle_offset: v })}
+                    />
+                  ) : null
+                }
                 position={position}
                 duration={duration}
                 disabled={sourceType === "none" || sourceType === "other"}

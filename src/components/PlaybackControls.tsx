@@ -10,7 +10,7 @@ import {
   Volume2,
   VolumeX,
 } from "lucide-react";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Slider } from "@/components/ui/slider";
@@ -30,6 +30,7 @@ type Props = {
   onVolume: (volume: number) => void;
   onFullscreen: () => void;
   onSyncAll: () => void;
+  extra?: ReactNode;
 };
 
 export function PlaybackControls({
@@ -44,6 +45,7 @@ export function PlaybackControls({
   onVolume,
   onFullscreen,
   onSyncAll,
+  extra,
 }: Props) {
   const { t } = useI18n();
   const [volume, setVolume] = useState(1);
@@ -161,6 +163,7 @@ export function PlaybackControls({
         >
           <RefreshCw className="size-4" />
         </Button>
+        {extra}
         <Button
           size="icon"
           variant="ghost"

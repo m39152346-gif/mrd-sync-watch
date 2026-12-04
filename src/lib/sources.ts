@@ -13,6 +13,10 @@ export type PlayerState = {
   position_seconds: number;
   updated_at: string;
   updated_by: string | null;
+  subtitle_name?: string | null;
+  subtitle_offset?: number;
+  subtitle_version?: number;
+  start_at?: string | null;
 };
 
 const FILE_EXT = /\.(mp4|webm|ogg|ogv|mov|m4v|mkv|3gp|m3u8)(\?|#|$)/i;

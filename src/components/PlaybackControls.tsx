@@ -94,7 +94,7 @@ export function PlaybackControls({
           {duration === Infinity ? t("live") : seekable ? formatTime(duration) : "—"}
         </span>
       </div>
-      <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+      <div className="flex flex-wrap items-center gap-1 sm:gap-2">
         <Button
           size="icon"
           variant="ghost"
@@ -151,7 +151,7 @@ export function PlaybackControls({
           className={`ms-auto inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium ${pill.cls}`}
         >
           <span className={`size-1.5 rounded-full ${pill.dot}`} />
-          {pill.text}
+          <span className="sr-only sm:not-sr-only">{pill.text}</span>
         </span>
         <Button
           size="icon"
